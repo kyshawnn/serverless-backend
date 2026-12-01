@@ -42,11 +42,23 @@ Total biaya: **Rp 0 (Gratis)** menggunakan **GitHub Actions + Cloudflare Pages +
 5. Catat URL Worker Anda, misalnya:
    `https://kyounime-worker.<subdomain>.workers.dev`
 
-## Langkah 5: Hubungkan ke Aplikasi Android di AI Studio
-1. Buka panel **Secrets** di Google AI Studio (sidebar kiri / menu Secrets).
-2. Masukkan dua variabel berikut:
+## Langkah 5: Setup Database Supabase (Katalog + Metadata + Episode)
+1. Buka project **Kyounime** di [supabase.com](https://supabase.com), masuk ke menu **SQL Editor**.
+2. Copy seluruh isi file `supabase/schema.sql`, paste ke SQL Editor, lalu klik **Run**.
+3. Masuk ke **Settings -> API Keys** di Supabase, catat **Project URL**, **Anon / Publishable Key**, dan **Service Role / Secret Key**.
+4. Di repository GitHub **`kyounime-backend`**, buka **Settings -> Secrets and variables -> Actions -> New repository secret**, lalu tambahkan:
+   - `SUPABASE_URL` = URL Project Supabase Anda (`https://xxxx.supabase.co`)
+   - `SUPABASE_SERVICE_ROLE_KEY` = Service Role Key Supabase *(jangan taruh di aplikasi Android)*
+   - `KYOUNIME_CDN_BASE_URL` = `https://kyounime-backend.pages.dev` *(opsional agar URL cover tersimpan lengkap di Supabase)*
+5. Jalankan ulang workflow **Sync Kyounime Catalog & WebP Covers** di tab **Actions** agar seluruh 2.500+ data anime dan episodenya terisi ke Supabase.
+
+## Langkah 6: Hubungkan ke Aplikasi Android di AI Studio & Build APK
+1. Buka panel **Secrets** di Google AI Studio (sidebar kiri / menu Secrets), lalu masukkan:
+   - `SUPABASE_URL` = `https://xxxx.supabase.co`
+   - `SUPABASE_ANON_KEY` = Anon / Publishable Key Supabase *(hanya read-only)*
    - `KYOUNIME_CDN_BASE_URL` = `https://kyounime-backend.pages.dev`
    - `KYOUNIME_WORKER_BASE_URL` = `https://kyounime-worker.<subdomain>.workers.dev`
+2. Jika Anda mem-build APK Release lewat GitHub Actions di repository utama aplikasi Android, tambahkan juga ke **GitHub Repository Secrets** pada repo Android agar `.env` APK Release otomatis terisi saat build.
 3. Build ulang / refresh preview aplikasi Anda.
 
 ---
@@ -54,4 +66,4 @@ Total biaya: **Rp 0 (Gratis)** menggunakan **GitHub Actions + Cloudflare Pages +
 ## Catatan Penting Saat Domain Sumber Berubah di Masa Depan
 Jika suatu saat domain seperti Sokuja atau Kuronime ganti alamat:
 - **TIDAK PERLU update/compile ulang APK.**
-- Cukup edit domain di `public/api/config.json` / `scripts/sync-catalog.mjs` di repo GitHub Anda, dan aplikasi seluruh pengguna otomatis memakai domain baru secara langsung.
+- Cukup edit domain di `public/api/config.json` / `scripts/sync-catalog.mjs` di repo `kyounime-backend`, dan aplikasi seluruh pengguna otomatis memakai domain baru secara langsung.

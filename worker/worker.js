@@ -216,7 +216,7 @@ async function handleStreams(url, sources) {
   const epNum = Number.parseInt(url.searchParams.get('episodeNumber') || '1', 10) || 1;
   if (!epSlug) return jsonResponse({ error: 'epSlug required' }, 400, 10);
 
-  // If Kuronime episode, let app use its full native CryptoJS/Pixeldrain/MP4Upload pipeline on-device unless direct MP4 found
+  // If Kuronime episode, let app use its full native AJAX/Pixeldrain/MP4Upload pipeline
   if (isKuronimeSlug(epSlug) || isKuronimeSlug(animeSlug)) {
     return jsonResponse({
       episodeSlug: epSlug,
@@ -294,7 +294,9 @@ async function handleCoverProxy(url, sources) {
   if (!target || !/^https?:\/\//i.test(target)) {
     return new Response('Bad cover url', { status: 400, headers: corsHeaders() });
   }
-  const referer = target.includes('kuronime') ? `${sources.kuronimeBaseUrl}/` : `${sources.sokujaBaseUrl}/`;
+  const referer = target.includes('kuronime')
+    ? `${sources.kuronimeBaseUrl}/`
+    : `${sources.sokujaBaseUrl}/`;
   const res = await fetch(target, {
     headers: {
       'User-Agent': USER_AGENT,

@@ -27,7 +27,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          
+          cache: npm
 
       - name: Install dependencies
         run: npm ci || npm install --no-audit --no-fund
@@ -35,6 +35,10 @@ jobs:
       - name: Run catalog & WebP cover sync
         env:
           REFRESH_COVERS: ${{ github.event.inputs.refresh_covers || 'false' }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          CDN_BASE_URL: ${{ secrets.KYOUNIME_CDN_BASE_URL }}
+          WORKER_BASE_URL: ${{ secrets.KYOUNIME_WORKER_BASE_URL }}
         run: npm run sync
 
       - name: Commit & push updated CDN assets

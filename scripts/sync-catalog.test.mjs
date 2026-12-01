@@ -3,10 +3,14 @@ import fs from 'node:fs/promises';
 import test from 'node:test';
 import {
   buildDetailPayload,
+  buildSupabaseAnimeRow,
+  buildSupabaseEpisodeRows,
   cleanAnimeTitle,
   cleanMergedCatalog,
   isRealKuronimeSlug,
   normalizeCanonicalAnimeKey,
+  parseKuronimeDetailEpisodesFromHtml,
+  parseKuronimeDetailMetadataFromHtml,
   parseKuronimeHtmlCards,
   parseSokujaHtmlArticles,
   sanitizeSlugFilename
@@ -152,4 +156,96 @@ test('kuronime-catalog.json verified seed contains 2000+ unique entries and 300+
   assert.ok(actionCount >= 300, `Expected >= 300 Action items, got ${actionCount}`);
   const keys = new Set(raw.map((item) => normalizeCanonicalAnimeKey(item.title, item.slug)));
   assert.equal(keys.size, raw.length, 'Seed catalog must contain zero canonical duplicates');
+});
+
+test('parseKuronimeDetailEpisodesFromHtml extracts full episode lists from nested eplister/epl-num/relative HTML and cards keep totalEpisodes', () => {
+  const html = `
+    <article>
+      <div class="epcheck">
+        <div class="bixbox bxcl">
+          <div class="eplister">
+            ${Array.from({ length: 12 }, (_, idx) => {
+              const ep = 12 - idx;
+              return `<a href="/nonton-a-channel-episode-${ep}/"><div class="epl-num">${ep}</div><div class="epl-title">A-Channel</div></a>`;
+            }).join('\n')}
+          </div>
+        </div>
+      </div>
+      <div class="bixbox">
+        <a href="https://kuronime.sbs/nonton-other-anime-episode-99/">Episode 99</a>
+      </div>
+    </article>
+  `;
+  const episodes = parseKuronimeDetailEpisodesFromHtml(html, 'a-channel');
+  assert.deepEqual(episodes.map((e) => e.number), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+  const cardHtml = `
+    <article class="bs">
+      <a href="https://kuronime.sbs/anime/a-channel/" title="A-Channel">
+        <img src="https://kuronime.sbs/wp-content/uploads/a-channel.jpg" />
+        <span class="epx">Episode 12</span>
+        <h2>A-Channel</h2>
+      </a>
+    </article>
+  `;
+  const cards = parseKuronimeHtmlCards(cardHtml);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].totalEpisodes, 12);
+});
+
+test('Supabase row builders map full metadata, filter synthetic 1-ep TV stubs, and parse Kuronime info metadata', () => {
+  const kuroDetailHtml = `
+    <h1 class="entry-title">Nonton A-Channel Sub Indo</h1>
+    <div class="infox">
+      <div class="spe">
+        <span><b>Studio:</b> Studio Gokumi</span>
+        <span><b>Rating:</b> 7.12</span>
+        <span><b>Tipe:</b> TV</span>
+        <span><b>Status:</b> Completed</span>
+        <span><b>Dirilis:</b> 2011</span>
+      </div>
+      <div class="genxed"><a href="/genres/comedy/">Comedy</a><a href="/genres/slice-of-life/">Slice of Life</a></div>
+    </div>
+    <div class="entry-content"><p>Kisah kehidupan sekolah Run, Tooru, Yuuko, dan Nagi.</p></div>
+  `;
+  const meta = parseKuronimeDetailMetadataFromHtml(kuroDetailHtml);
+  assert.equal(meta.studio, 'Studio Gokumi');
+  assert.equal(meta.rating, '7.1');
+  assert.equal(meta.status, 'Completed');
+  assert.equal(meta.releaseYear, '2011');
+  assert.deepEqual(meta.genres, ['Comedy', 'Slice of Life']);
+
+  const anime = {
+    slug: 'kuro-a-channel',
+    title: 'A-Channel',
+    coverUrl: '/covers/kuro-a-channel.webp',
+    backdropUrl: '/covers/kuro-a-channel.webp',
+    genres: ['Comedy', 'Slice of Life']
+  };
+  const verifiedDetail = buildDetailPayload(anime, {
+    ...meta,
+    episodes: [
+      { slug: 'kuro-ep-a-channel-episode-1', title: 'Episode 1', number: 1 },
+      { slug: 'kuro-ep-a-channel-episode-2', title: 'Episode 2', number: 2 }
+    ]
+  });
+  const row = buildSupabaseAnimeRow(anime, verifiedDetail, {
+    cdnBaseUrl: 'https://kyounime-backend.pages.dev',
+    isPopular: true,
+    homeRank: 1002
+  });
+  assert.equal(row.source, 'kuronime');
+  assert.equal(row.cover_url, 'https://kyounime-backend.pages.dev/covers/kuro-a-channel.webp');
+  assert.deepEqual(row.genre_slugs, ['comedy', 'slice-of-life']);
+  assert.equal(row.total_episodes, 2);
+  assert.equal(row.is_popular, true);
+
+  const epRows = buildSupabaseEpisodeRows(anime.slug, verifiedDetail);
+  assert.equal(epRows.length, 2);
+  assert.equal(epRows[1].anime_slug, 'kuro-a-channel');
+
+  // Synthetic 1-episode fallback on TV series must NOT produce anime_episodes rows
+  const syntheticStub = buildDetailPayload(anime, { episodes: [] });
+  assert.equal(syntheticStub.hasVerifiedEpisodes, false);
+  assert.deepEqual(buildSupabaseEpisodeRows(anime.slug, syntheticStub), []);
 });
