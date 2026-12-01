@@ -840,6 +840,45 @@ export function buildDetailPayload(anime, scraped = {}) {
   };
 }
 
+const NON_EPISODE_KURONIME_SLUGS = new Set([
+  'movies', 'movie', 'anime', 'jadwal', 'jadwal-rilis', 'live-action', 'ongoing',
+  'completed', 'tamat', 'tv', 'ova', 'ona', 'special', 'populer', 'popular',
+  'trending', 'daftar-anime', 'anime-list', 'batch', 'genres', 'genre', 'home',
+  'search', 'dmca', 'privacy', 'contact', 'faq', 'donasi', 'bookmark', 'login', 'register'
+]);
+
+export function isPoisonedKuronimeEpisodeSlug(rawEpSlug = '') {
+  const clean = String(rawEpSlug || '').trim().toLowerCase().replace(/^kuro-ep-/, '');
+  if (!clean) return true;
+  if (NON_EPISODE_KURONIME_SLUGS.has(clean)) return true;
+  if (clean.includes('wp-content') || clean.includes('wp-json')) return true;
+  return false;
+}
+
+export function isCachedDetailPoisoned(parsedCached) {
+  if (!parsedCached || !parsedCached.title || !Array.isArray(parsedCached.episodes) || parsedCached.episodes.length === 0) {
+    return true;
+  }
+  if (parsedCached.type !== 'Movie' && parsedCached.episodes.length <= 1) {
+    return true;
+  }
+  if (parsedCached.hasVerifiedEpisodes === undefined) {
+    return true;
+  }
+  if (/anti\s*mainstream\s*:|sumber\s*:\s*oploverz/i.test(String(parsedCached.synopsis || ''))) {
+    return true;
+  }
+  for (const ep of parsedCached.episodes) {
+    const epSlug = String(ep?.slug || '').trim().toLowerCase();
+    if (isPoisonedKuronimeEpisodeSlug(epSlug)) return true;
+    const epSlugMatch = epSlug.match(/-episode-0*(\d+)(?:-(?:end|tamat|sub|sub-indo|1))?$/i);
+    if (epSlugMatch && Number(ep?.number) !== Number.parseInt(epSlugMatch[1], 10)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function parseKuronimeDetailEpisodesFromHtml(html = '', rawAnimeSlug = '') {
   if (!html) return [];
   const containerStartRegex = /<(?:div|ul)\b[^>]*(?:class=["'][^"']*\b(?:eplister|episodelist|epcheck|bxcl|list-episode|list-episodes|episode-list|daftarepisode|lcp_catlist|epsdlist|listeps)\b[^"']*["']|id=["']episode_list["'])[^>]*>/gi;
@@ -865,11 +904,15 @@ export function parseKuronimeDetailEpisodesFromHtml(html = '', rawAnimeSlug = ''
       if (!href || lowerHref.startsWith('#') || lowerHref.startsWith('javascript:') ||
           lowerHref.includes('/anime/') || lowerHref.includes('/genres/') ||
           lowerHref.includes('/genre/') || lowerHref.includes('/studio/') ||
-          lowerHref.includes('/tag/') || lowerHref.includes('/batch/')) {
+          lowerHref.includes('/tag/') || lowerHref.includes('/batch/') ||
+          lowerHref.includes('/movies/') || lowerHref.includes('/live-action/') ||
+          lowerHref.includes('/jadwal') || lowerHref.includes('/ongoing/') ||
+          lowerHref.includes('/completed/') || lowerHref.includes('/daftar-anime') ||
+          lowerHref.includes('/wp-content') || lowerHref.includes('/wp-json')) {
         continue;
       }
       const epSlug = href.split('?')[0].replace(/\/+$/, '').split('/').pop();
-      if (!epSlug || epSlug === 'anime') continue;
+      if (!epSlug || epSlug === 'anime' || isPoisonedKuronimeEpisodeSlug(epSlug)) continue;
       if (slices.length === 0 && rawAnimeSlug) {
         const epClean = epSlug.toLowerCase();
         if (!epClean.includes(rawAnimeSlug.toLowerCase().replace(/-sub-indo.*$/, ''))) {
@@ -879,11 +922,12 @@ export function parseKuronimeDetailEpisodesFromHtml(html = '', rawAnimeSlug = ''
       const inner = String(m[2] || '');
       const eplNum = inner.match(/<(?:div|span)\s+class=["'][^"']*\bepl-num\b[^"']*["'][^>]*>\s*(?:episode\s*|ep\s*)?0*(\d+)\s*<\/(?:div|span)>/i)?.[1];
       const textClean = cleanHtmlText(inner);
-      const labelNum = `${textClean} ${epSlug}`.match(/(?:episode|eps?|ep)[\s\-_]*0*(\d+)/i)?.[1];
+      const slugEpNum = epSlug.match(/(?:^|-)episode[\s\-_]*0*(\d+)(?:-(?:end|tamat|sub|sub-indo|1))?$/i)?.[1];
+      const labelNum = textClean.match(/(?:episode|eps?|ep)[\s\-_]*0*(\d+)/i)?.[1];
       const bareNum = slices.length > 0
         ? (textClean.match(/^\s*0*([1-9]\d{0,3})\s*$/)?.[1] || epSlug.match(/-0*([1-9]\d{0,3})(?:-(?:sub|sub-indo|subtitle-indonesia|end|tamat))?$/i)?.[1])
         : null;
-      const num = Number.parseInt(eplNum || labelNum || bareNum || '', 10);
+      const num = Number.parseInt(eplNum || slugEpNum || labelNum || bareNum || '', 10);
       if (Number.isFinite(num) && num > 0 && !epMap.has(num)) {
         epMap.set(num, { slug: `kuro-ep-${epSlug}`, title: `Episode ${num}`, number: num });
       }
@@ -1207,10 +1251,7 @@ async function main() {
       try {
         const cachedRaw = await fs.readFile(detailFile, 'utf8');
         const parsedCached = JSON.parse(cachedRaw);
-        const isCachedValid = parsedCached?.episodes?.length > 0 &&
-          parsedCached?.title &&
-          (parsedCached.type === 'Movie' || parsedCached.episodes.length > 1);
-        if (isCachedValid) {
+        if (!isCachedDetailPoisoned(parsedCached)) {
           detail = { ...parsedCached, coverUrl: anime.coverUrl, backdropUrl: anime.coverUrl };
         }
       } catch {
@@ -1394,15 +1435,16 @@ export function buildSupabaseEpisodeRows(animeSlug, detail, updatedAt = new Date
   const rows = [];
   for (let i = 0; i < detail.episodes.length; i++) {
     const ep = detail.episodes[i];
-    const epNumber = Number(ep?.number || i + 1);
+    const rawNumber = Number(ep?.number || i + 1);
+    const epNumber = Math.trunc(rawNumber);
     const epSlug = String(ep?.slug || '').trim();
-    if (!Number.isFinite(epNumber) || epNumber <= 0 || !epSlug || seenNumbers.has(epNumber)) continue;
+    if (!Number.isFinite(rawNumber) || epNumber <= 0 || !epSlug || seenNumbers.has(epNumber)) continue;
     seenNumbers.add(epNumber);
     rows.push({
       anime_slug: String(animeSlug).trim(),
-      number: Math.trunc(epNumber),
+      number: epNumber,
       slug: epSlug,
-      title: String(ep?.title || `Episode ${Math.trunc(epNumber)}`).trim() || `Episode ${Math.trunc(epNumber)}`,
+      title: String(ep?.title || `Episode ${epNumber}`).trim() || `Episode ${epNumber}`,
       updated_at: updatedAt
     });
   }
@@ -1480,35 +1522,73 @@ export async function syncCatalogToSupabase({
     });
   }
 
+  const seenSlugs = new Set();
   const animeRows = [];
   const episodeRows = [];
   for (const anime of fullCatalog) {
-    if (!anime?.slug || !anime?.title) continue;
-    const detail = detailBundle[anime.slug] || null;
-    const ongoingRank = ongoingRankBySlug.get(anime.slug);
-    const popularRank = popularRankBySlug.get(anime.slug);
-    const sched = scheduleBySlug.get(anime.slug);
+    const slug = String(anime?.slug || '').trim();
+    if (!slug || !anime?.title || seenSlugs.has(slug)) continue;
+    seenSlugs.add(slug);
+    const detail = detailBundle[slug] || detailBundle[anime.slug] || null;
+    const ongoingRank = ongoingRankBySlug.get(slug);
+    const popularRank = popularRankBySlug.get(slug);
+    const sched = scheduleBySlug.get(slug);
     const homeRank = ongoingRank ?? (popularRank !== undefined ? 1000 + popularRank : 999999);
 
     animeRows.push(
-      buildSupabaseAnimeRow(anime, detail, {
+      buildSupabaseAnimeRow({ ...anime, slug }, detail, {
         cdnBaseUrl,
         isOngoing: ongoingRank !== undefined,
         isPopular: popularRank !== undefined,
-        isMovie: movieSlugs.has(anime.slug),
+        isMovie: movieSlugs.has(slug),
         homeRank,
         scheduleDay: sched?.day ?? null,
         scheduleTime: sched?.time || '',
         updatedAt
       })
     );
-    episodeRows.push(...buildSupabaseEpisodeRows(anime.slug, detail, updatedAt));
+    episodeRows.push(...buildSupabaseEpisodeRows(slug, detail, updatedAt));
   }
 
   console.log(`[sync] Upserting ${animeRows.length} animes and ${episodeRows.length} episodes to Supabase...`);
   await postgrestBatchUpsert(supabaseUrl, serviceRoleKey, 'animes', 'slug', animeRows, 250);
   await postgrestBatchUpsert(supabaseUrl, serviceRoleKey, 'anime_episodes', 'anime_slug,number', episodeRows, 500);
+  await pruneStaleSupabaseEpisodes(supabaseUrl, serviceRoleKey, episodeRows, updatedAt);
   console.log('[sync] Supabase sync complete.');
+}
+
+async function pruneStaleSupabaseEpisodes(supabaseUrl, serviceRoleKey, episodeRows, updatedAt) {
+  const headers = {
+    'apikey': serviceRoleKey,
+    'Content-Type': 'application/json'
+  };
+  if (!String(serviceRoleKey).toLowerCase().startsWith('sb_')) {
+    headers['Authorization'] = `Bearer ${serviceRoleKey}`;
+  }
+
+  // 1. Delete any globally poisoned non-episode navigation slugs
+  const poisonedList = [
+    'kuro-ep-movies', 'kuro-ep-movie', 'kuro-ep-anime', 'kuro-ep-jadwal',
+    'kuro-ep-live-action', 'kuro-ep-ongoing', 'kuro-ep-completed', 'kuro-ep-tv', 'kuro-ep-populer'
+  ].join(',');
+  await fetch(`${supabaseUrl}/rest/v1/anime_episodes?slug=in.(${poisonedList})`, {
+    method: 'DELETE',
+    headers,
+    signal: AbortSignal.timeout(15000)
+  }).catch(() => {});
+
+  // 2. For every anime that produced verified episodes in this sync, delete orphan/stale rows (e.g. number 23)
+  const syncedSlugs = Array.from(new Set(episodeRows.map((r) => r.anime_slug).filter(Boolean)));
+  const encodedTs = encodeURIComponent(updatedAt);
+  for (let i = 0; i < syncedSlugs.length; i += 80) {
+    const chunk = syncedSlugs.slice(i, i + 80);
+    const inClause = encodeURIComponent(`(${chunk.join(',')})`);
+    await fetch(`${supabaseUrl}/rest/v1/anime_episodes?updated_at=lt.${encodedTs}&anime_slug=in.${inClause}`, {
+      method: 'DELETE',
+      headers,
+      signal: AbortSignal.timeout(15000)
+    }).catch(() => {});
+  }
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

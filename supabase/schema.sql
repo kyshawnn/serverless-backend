@@ -85,6 +85,8 @@ create policy "Public read anime_episodes"
   to anon, authenticated
   using (true);
 
-grant usage on schema public to anon, authenticated;
+grant usage on schema public to anon, authenticated, service_role;
 grant select on public.animes to anon, authenticated;
 grant select on public.anime_episodes to anon, authenticated;
+grant select, insert, update, delete on public.animes to service_role;
+grant select, insert, update, delete on public.anime_episodes to service_role;

@@ -7,6 +7,8 @@ import {
   buildSupabaseEpisodeRows,
   cleanAnimeTitle,
   cleanMergedCatalog,
+  isCachedDetailPoisoned,
+  isPoisonedKuronimeEpisodeSlug,
   isRealKuronimeSlug,
   normalizeCanonicalAnimeKey,
   parseKuronimeDetailEpisodesFromHtml,
@@ -248,4 +250,36 @@ test('Supabase row builders map full metadata, filter synthetic 1-ep TV stubs, a
   const syntheticStub = buildDetailPayload(anime, { episodes: [] });
   assert.equal(syntheticStub.hasVerifiedEpisodes, false);
   assert.deepEqual(buildSupabaseEpisodeRows(anime.slug, syntheticStub), []);
+
+  // Poisoned cached detail detection (A-Channel kuro-ep-movies / shifted episode-1 -> 23)
+  assert.equal(isPoisonedKuronimeEpisodeSlug('kuro-ep-movies'), true);
+  assert.equal(isPoisonedKuronimeEpisodeSlug('kuro-ep-nonton-a-channel-episode-1'), false);
+  assert.equal(
+    isCachedDetailPoisoned({
+      slug: 'kuro-a-channel',
+      title: 'A-Channel',
+      type: 'TV',
+      hasVerifiedEpisodes: true,
+      episodes: [
+        { slug: 'kuro-ep-nonton-a-channel-episode-2', number: 1 },
+        { slug: 'kuro-ep-movies', number: 12 },
+        { slug: 'kuro-ep-nonton-a-channel-episode-1', number: 23 }
+      ]
+    }),
+    true
+  );
+  assert.equal(
+    isCachedDetailPoisoned({
+      slug: 'kuro-a-channel',
+      title: 'A-Channel',
+      type: 'TV',
+      hasVerifiedEpisodes: true,
+      synopsis: 'Kisah sehari-hari Run, Tooru, Yuuko, dan Nagi di SMA.',
+      episodes: [
+        { slug: 'kuro-ep-nonton-a-channel-episode-1', number: 1 },
+        { slug: 'kuro-ep-nonton-a-channel-episode-2', number: 2 }
+      ]
+    }),
+    false
+  );
 });
