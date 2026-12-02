@@ -11,6 +11,7 @@ import {
   isPoisonedKuronimeEpisodeSlug,
   isRealKuronimeSlug,
   normalizeCanonicalAnimeKey,
+  parseKaerunimeRscHome,
   parseKuronimeDetailEpisodesFromHtml,
   parseKuronimeDetailMetadataFromHtml,
   parseKuronimeHtmlCards,
@@ -283,3 +284,43 @@ test('Supabase row builders map full metadata, filter synthetic 1-ep TV stubs, a
     false
   );
 });
+
+test('parseKaerunimeRscHome preserves hotAnime trending order and home movie ratings', () => {
+  const payload = JSON.stringify({
+    featuredList: [
+      { slug: 'zenshuu-subtitle-indonesia', title: 'Zenshuu', poster: 'https://x6.sokuja.uk/z.jpg', rating: '7.7' },
+      { slug: 'ao-ashi-subtitle-indonesia', title: 'Ao Ashi', poster: 'https://x6.sokuja.uk/a.jpg', rating: '8.2' }
+    ],
+    latest: [
+      { slug: 'dragon-ball-super-beerus-subtitle-indonesia', title: 'Dragon Ball Super: Beerus', poster: 'https://x6.sokuja.uk/db.jpg', score: '8.2' }
+    ],
+    hotAnime: [
+      { slug: 'solo-leveling-subtitle-indonesia', title: 'Solo Leveling', poster: 'https://x6.sokuja.uk/sl.jpg', score: '8.7' },
+      { slug: 'mushoku-tensei-s3-subtitle-indonesia', title: 'Mushoku Tensei S3', poster: 'https://x6.sokuja.uk/mt.jpg', score: '8.8' }
+    ],
+    completedAnime: [
+      { slug: '2-5-jigen-no-ririsa-subtitle-indonesia', title: '2.5-jigen no Ririsa', poster: 'https://x6.sokuja.uk/r.jpg', score: '7.1' }
+    ],
+    moviesAnime: [
+      { slug: 'chainsaw-man-movie-reze-hen-subtitle-indonesia', title: 'Chainsaw Man Movie', poster: 'https://x6.sokuja.uk/csm.jpg', score: '9.2', type: 'Movie' }
+    ],
+    initialSchedule: {}
+  });
+  const escaped = JSON.stringify(payload).slice(1, -1);
+  const html = `<script>self.__next_f.push([1,"${escaped}"])</script>`;
+  const parsed = parseKaerunimeRscHome(html);
+  assert.ok(parsed);
+  assert.deepEqual(
+    parsed.popular.map((item) => item.slug),
+    [
+      'solo-leveling-subtitle-indonesia',
+      'mushoku-tensei-s3-subtitle-indonesia',
+      'zenshuu-subtitle-indonesia',
+      'ao-ashi-subtitle-indonesia',
+      'dragon-ball-super-beerus-subtitle-indonesia'
+    ]
+  );
+  assert.equal(parsed.ongoing[0].rating, '8.2');
+  assert.equal(parsed.movies[0].rating, '9.2');
+});
+

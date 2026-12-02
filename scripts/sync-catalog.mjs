@@ -529,15 +529,20 @@ export function parseKaerunimeRscHome(html = '') {
     try {
       const root = JSON.parse(jsonText);
       const ongoing = parseJsonAnimeArray(root.latest || root.featuredList);
-      const popular = cleanMergedCatalog([
+      const popularPool = [
         ...parseJsonAnimeArray(root.hotAnime),
-        ...parseJsonAnimeArray(root.completedAnime),
-        ...parseJsonAnimeArray(root.mappaAnime),
-        ...parseJsonAnimeArray(root.bonesAnime),
-        ...parseJsonAnimeArray(root.a1PicturesAnime),
-        ...parseJsonAnimeArray(root.jcStaffAnime),
+        ...parseJsonAnimeArray(root.featuredList),
         ...ongoing
-      ]).slice(0, 30);
+      ];
+      const popular = [];
+      const seenPopularKeys = new Set();
+      for (const item of popularPool) {
+        const key = normalizeCanonicalAnimeKey(item.title, item.slug) || item.slug.toLowerCase();
+        if (seenPopularKeys.has(key)) continue;
+        seenPopularKeys.add(key);
+        popular.push(item);
+        if (popular.length >= 30) break;
+      }
       const movies = parseJsonAnimeArray(root.moviesAnime);
 
       const scheduleByDay = {};
@@ -601,6 +606,9 @@ export function cleanMergedCatalog(sokujaItems = [], kuronimeItems = []) {
       if (!existing.synopsis && item.synopsis) {
         existing.synopsis = item.synopsis;
       }
+      if ((!existing.rating || existing.rating === '8.0') && item.rating && item.rating !== '8.0') {
+        existing.rating = item.rating;
+      }
       return;
     }
 
@@ -630,58 +638,74 @@ export function cleanMergedCatalog(sokujaItems = [], kuronimeItems = []) {
   );
 }
 
-async function fetchTextWithRetry(url, referer = '', retries = 2, timeoutMs = 10000, allowWorkerProxy = false) {
-  for (let attempt = 1; attempt <= retries; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const headers = {
-        'User-Agent': USER_AGENT,
-        'Accept': 'text/html,application/json,*/*;q=0.8'
-      };
-      if (referer) headers.Referer = referer;
-      const res = await fetch(url, { headers, signal: controller.signal, redirect: 'follow' });
-      clearTimeout(timer);
-      if (res.ok) return await res.text();
-      if (res.status === 429) {
-        await new Promise((r) => setTimeout(r, 700 * attempt));
-        continue;
+const directHostFailures = new Map();
+
+async function fetchTextWithRetry(url, referer = '', retries = 2, timeoutMs = 6000, allowWorkerProxy = false) {
+  let host = '';
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    host = '';
+  }
+  const skipDirect = allowWorkerProxy && WORKER_PROXY_BASE && host && (directHostFailures.get(host) || 0) >= 5;
+
+  if (!skipDirect) {
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const headers = {
+          'User-Agent': USER_AGENT,
+          'Accept': 'text/html,application/json,*/*;q=0.8'
+        };
+        if (referer) headers.Referer = referer;
+        const res = await fetch(url, { headers, signal: controller.signal, redirect: 'follow' });
+        clearTimeout(timer);
+        if (res.ok) {
+          if (host) directHostFailures.set(host, 0);
+          return await res.text();
+        }
+        if (res.status === 429) {
+          await new Promise((r) => setTimeout(r, 500 * attempt));
+          continue;
+        }
+        if (res.status >= 400 && res.status < 500) break;
+      } catch {
+        clearTimeout(timer);
       }
-      if (res.status >= 400 && res.status < 500) break;
-    } catch {
-      clearTimeout(timer);
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 250 * attempt));
+      }
     }
-    if (attempt < retries) {
-      await new Promise((r) => setTimeout(r, 300 * attempt));
+    if (host) {
+      directHostFailures.set(host, (directHostFailures.get(host) || 0) + 1);
     }
   }
 
   if (allowWorkerProxy && WORKER_PROXY_BASE) {
-    for (const proxyPath of ['/api/source-html', '/api/cover']) {
-      try {
-        const proxyUrl = `${WORKER_PROXY_BASE}${proxyPath}?url=${encodeURIComponent(url)}`;
-        const res = await fetch(proxyUrl, {
-          headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/json,*/*;q=0.8' },
-          signal: AbortSignal.timeout(timeoutMs)
-        });
-        if (res.ok) {
-          const text = await res.text();
-          if (
-            text &&
-            (text.includes('<article') ||
-              text.includes('entry-content') ||
-              text.includes('entry-title') ||
-              text.includes('eplister') ||
-              text.includes('episodelist') ||
-              text.includes('lchx') ||
-              text.startsWith('{'))
-          ) {
-            return text;
-          }
+    try {
+      const proxyUrl = `${WORKER_PROXY_BASE}/api/source-html?url=${encodeURIComponent(url)}`;
+      const res = await fetch(proxyUrl, {
+        headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/json,*/*;q=0.8' },
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      if (res.ok) {
+        const text = await res.text();
+        if (
+          text &&
+          (text.includes('<article') ||
+            text.includes('entry-content') ||
+            text.includes('entry-title') ||
+            text.includes('eplister') ||
+            text.includes('episodelist') ||
+            text.includes('lchx') ||
+            text.startsWith('{'))
+        ) {
+          return text;
         }
-      } catch {
-        // try next proxy route
       }
+    } catch {
+      // ignore proxy error
     }
   }
   return '';
@@ -766,7 +790,7 @@ async function mirrorCoverToWebp(anime, sharpMod, forceRefresh) {
             : `${SOURCES.sokujaBaseUrl}/`,
           'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
         },
-        signal: AbortSignal.timeout(9000)
+        signal: AbortSignal.timeout(5500)
       });
       if (!res.ok) continue;
       const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -862,7 +886,7 @@ export function isCachedDetailPoisoned(parsedCached) {
   if (parsedCached.type !== 'Movie' && parsedCached.episodes.length <= 1) {
     return true;
   }
-  if (parsedCached.hasVerifiedEpisodes === undefined) {
+  if (parsedCached.hasVerifiedEpisodes === false && parsedCached.type !== 'Movie') {
     return true;
   }
   if (/anti\s*mainstream\s*:|sumber\s*:\s*oploverz/i.test(String(parsedCached.synopsis || ''))) {
@@ -987,7 +1011,7 @@ export function parseKuronimeDetailMetadataFromHtml(html = '') {
 async function scrapeAnimeDetail(anime) {
   if (isRealKuronimeSlug(anime.slug)) {
     const rawSlug = resolveKuronimeCanonicalSlug(anime.slug);
-    const html = await fetchTextWithRetry(`${SOURCES.kuronimeBaseUrl}/anime/${rawSlug}/`, `${SOURCES.kuronimeBaseUrl}/`, 1, 8000, true);
+    const html = await fetchTextWithRetry(`${SOURCES.kuronimeBaseUrl}/anime/${rawSlug}/`, `${SOURCES.kuronimeBaseUrl}/`, 1, 5500, true);
     if (!html) return buildDetailPayload(anime);
 
     const episodes = parseKuronimeDetailEpisodesFromHtml(html, rawSlug);
@@ -995,7 +1019,7 @@ async function scrapeAnimeDetail(anime) {
     return buildDetailPayload(anime, { ...meta, episodes });
   }
 
-  const html = await fetchTextWithRetry(`${SOURCES.kaerunimeBaseUrl}/detail/${anime.slug}`, '', 1, 9000, false);
+  const html = await fetchTextWithRetry(`${SOURCES.kaerunimeBaseUrl}/detail/${anime.slug}`, '', 1, 6000, false);
   if (!html) return buildDetailPayload(anime);
 
   for (const rawPush of extractNextRscPayloads(html)) {
@@ -1024,13 +1048,20 @@ async function scrapeAnimeDetail(anime) {
       const normalizedStatus = /completed|tamat|selesai/i.test(rawStatus)
         ? 'Completed'
         : (/ongoing|tayang/i.test(rawStatus) ? 'Ongoing' : (anime.status || 'Ongoing'));
+      const rawDetailRating = String(animeObj.rating || animeObj.score || '').trim();
+      const validDetailRating = rawDetailRating && rawDetailRating !== '7.51'
+        ? formatScore(rawDetailRating)
+        : '';
+      const resolvedRating = (anime.rating && anime.rating !== '8.0')
+        ? formatScore(anime.rating)
+        : (validDetailRating || anime.rating || '8.0');
       return buildDetailPayload(anime, {
         title: cleanAnimeTitle(animeObj.title || anime.title),
         type: animeObj.type || anime.type,
         studio: animeObj.studio || anime.studio,
         status: normalizedStatus,
         releaseYear: String(animeObj.releaseYear || animeObj.year || anime.releaseYear || '').trim(),
-        rating: formatScore(animeObj.rating || animeObj.score || anime.rating),
+        rating: resolvedRating,
         genres,
         synopsis: rawSyn,
         episodes
@@ -1208,13 +1239,14 @@ async function main() {
 
   // Mirror covers to compressed .webp in parallel waves
   const coverBySlug = new Map();
-  await runPool(fullCatalog, 12, async (anime) => {
+  await runPool(fullCatalog, 24, async (anime) => {
     anime.originalCoverUrl = anime.coverUrl;
     const webpPath = await mirrorCoverToWebp(anime, sharpMod, forceRefreshCovers);
     coverBySlug.set(anime.slug, webpPath);
     anime.coverUrl = webpPath;
     anime.backdropUrl = webpPath;
   });
+  console.log(`[sync] Covers ready for ${fullCatalog.length} items.`);
 
   const applyCdnCover = (list = []) => list.map((item) => {
     const mapped = coverBySlug.get(item.slug);
@@ -1241,18 +1273,28 @@ async function main() {
     );
   }
 
-  // Build / refresh detail payloads incrementally (always refresh ongoing + missing details)
+  // Build / refresh detail payloads incrementally (always refresh ongoing + missing/poisoned details)
   const ongoingSlugs = new Set((parsedHome?.ongoing || []).map((a) => a.slug));
   const detailBundle = {};
-  await runPool(fullCatalog, 10, async (anime) => {
+  let processedDetails = 0;
+  let scrapedDetails = 0;
+  await runPool(fullCatalog, 25, async (anime) => {
     const detailFile = path.join(DETAILS_DIR, `${sanitizeSlugFilename(anime.slug)}.json`);
     let detail = null;
+    let detailUpdatedFromSource = false;
     if (!ongoingSlugs.has(anime.slug)) {
       try {
         const cachedRaw = await fs.readFile(detailFile, 'utf8');
         const parsedCached = JSON.parse(cachedRaw);
         if (!isCachedDetailPoisoned(parsedCached)) {
-          detail = { ...parsedCached, coverUrl: anime.coverUrl, backdropUrl: anime.coverUrl };
+          const needsStamp = parsedCached.hasVerifiedEpisodes !== true;
+          detail = {
+            ...parsedCached,
+            hasVerifiedEpisodes: true,
+            coverUrl: anime.coverUrl,
+            backdropUrl: anime.coverUrl
+          };
+          if (needsStamp) detailUpdatedFromSource = true;
         }
       } catch {
         // fetch fresh below
@@ -1260,13 +1302,27 @@ async function main() {
     }
     if (!detail) {
       detail = await scrapeAnimeDetail(anime);
-      await fs.writeFile(detailFile, JSON.stringify(detail));
+      detailUpdatedFromSource = true;
+      scrapedDetails++;
+    }
+    processedDetails++;
+    if (processedDetails % 400 === 0 || processedDetails === fullCatalog.length) {
+      console.log(`[sync] Details progress: ${processedDetails}/${fullCatalog.length} (scraped: ${scrapedDetails})`);
     }
     if (detail) {
       if (detail.studio && detail.studio !== '-' && (!anime.studio || anime.studio === '-')) {
         anime.studio = detail.studio;
       }
-      if (detail.rating && detail.rating !== '8.0') {
+      if (isRealKuronimeSlug(anime.slug)) {
+        if (detail.rating && detail.rating !== '8.0') {
+          anime.rating = detail.rating;
+        }
+      } else if (anime.rating && anime.rating !== '8.0') {
+        if (detail.rating !== anime.rating) {
+          detail.rating = anime.rating;
+          detailUpdatedFromSource = true;
+        }
+      } else if (detail.rating && detail.rating !== '8.0' && detail.rating !== '8.9') {
         anime.rating = detail.rating;
       }
       if (detail.type && detail.type !== 'TV') {
@@ -1286,6 +1342,9 @@ async function main() {
       }
       if (detail.hasVerifiedEpisodes !== false && Array.isArray(detail.episodes) && detail.episodes.length > 0) {
         anime.totalEpisodes = Math.max(Number(anime.totalEpisodes) || 0, detail.episodes.length);
+      }
+      if (detailUpdatedFromSource) {
+        await fs.writeFile(detailFile, JSON.stringify(detail));
       }
     }
     detailBundle[anime.slug] = detail;
@@ -1505,7 +1564,10 @@ export async function syncCatalogToSupabase({
   (parsedHome?.popular || []).forEach((item, idx) => {
     if (item?.slug && !popularRankBySlug.has(item.slug)) popularRankBySlug.set(item.slug, idx);
   });
-  const movieSlugs = new Set((parsedHome?.movies || []).map((item) => item?.slug).filter(Boolean));
+  const movieRankBySlug = new Map();
+  (parsedHome?.movies || []).forEach((item, idx) => {
+    if (item?.slug && !movieRankBySlug.has(item.slug)) movieRankBySlug.set(item.slug, idx);
+  });
   const scheduleBySlug = new Map();
   if (parsedHome?.scheduleByDay) {
     Object.entries(parsedHome.scheduleByDay).forEach(([dayStr, list]) => {
@@ -1532,15 +1594,19 @@ export async function syncCatalogToSupabase({
     const detail = detailBundle[slug] || detailBundle[anime.slug] || null;
     const ongoingRank = ongoingRankBySlug.get(slug);
     const popularRank = popularRankBySlug.get(slug);
+    const movieRank = movieRankBySlug.get(slug);
     const sched = scheduleBySlug.get(slug);
-    const homeRank = ongoingRank ?? (popularRank !== undefined ? 1000 + popularRank : 999999);
+    const homeRank = ongoingRank ??
+      (popularRank !== undefined
+        ? 1000 + popularRank
+        : (movieRank !== undefined ? 2000 + movieRank : 999999));
 
     animeRows.push(
       buildSupabaseAnimeRow({ ...anime, slug }, detail, {
         cdnBaseUrl,
         isOngoing: ongoingRank !== undefined,
         isPopular: popularRank !== undefined,
-        isMovie: movieSlugs.has(slug),
+        isMovie: movieRank !== undefined,
         homeRank,
         scheduleDay: sched?.day ?? null,
         scheduleTime: sched?.time || '',
