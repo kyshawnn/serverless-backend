@@ -1350,13 +1350,28 @@ async function main() {
     detailBundle[anime.slug] = detail;
   });
 
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const ongoingList = applyCdnCover(parsedHome?.ongoing || fullCatalog.slice(0, 24));
+  const popularList = applyCdnCover(parsedHome?.popular || fullCatalog.slice(0, 30));
+  const moviesList = applyCdnCover(parsedHome?.movies || fullCatalog.filter((a) => a.type === 'Movie').slice(0, 24));
+  const detailsCount = Object.keys(detailBundle).length;
 
   await Promise.all([
     fs.writeFile(
+      path.join(API_DIR, 'version.json'),
+      JSON.stringify({
+        version: nowMs,
+        updatedAt: nowIso,
+        catalogCount: fullCatalog.length,
+        detailsCount,
+        ongoingCount: ongoingList.length
+      })
+    ),
+    fs.writeFile(
       path.join(API_DIR, 'config.json'),
       JSON.stringify({
-        version: Date.now(),
+        version: nowMs,
         updatedAt: nowIso,
         sources: SOURCES,
         features: { cdnCoversEnabled: true, workerStreamsEnabled: true }
@@ -1366,9 +1381,9 @@ async function main() {
       path.join(API_DIR, 'home.json'),
       JSON.stringify({
         updatedAt: nowIso,
-        ongoing: applyCdnCover(parsedHome?.ongoing || fullCatalog.slice(0, 24)),
-        popular: applyCdnCover(parsedHome?.popular || fullCatalog.slice(0, 30)),
-        movies: applyCdnCover(parsedHome?.movies || fullCatalog.filter((a) => a.type === 'Movie').slice(0, 24)),
+        ongoing: ongoingList,
+        popular: popularList,
+        movies: moviesList,
         scheduleByDay: Object.fromEntries(
           Object.entries(parsedHome?.scheduleByDay || {}).map(([day, list]) => [day, applyCdnCover(list)])
         )
@@ -1386,7 +1401,7 @@ async function main() {
       path.join(API_DIR, 'details_bundle.json'),
       JSON.stringify({
         updatedAt: nowIso,
-        totalCount: Object.keys(detailBundle).length,
+        totalCount: detailsCount,
         details: detailBundle
       })
     )
