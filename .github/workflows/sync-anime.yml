@@ -40,6 +40,22 @@ jobs:
           WORKER_BASE_URL: ${{ secrets.KYOUNIME_WORKER_BASE_URL }}
         run: npm run sync
 
+      - name: Build offline cover pack zip & manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -d public/covers ] && [ "$(find public/covers -maxdepth 1 -name '*.webp' -print -quit)" ]; then
+            find public/covers -maxdepth 1 -name '*.webp' -print | zip -0 -j covers-bundle.zip -@
+            COUNT=$(find public/covers -maxdepth 1 -name '*.webp' | wc -l | tr -d ' ')
+            BYTES=$(stat -c%s covers-bundle.zip)
+            VERSION=$(date -u +"%Y-%m-%d")
+            ZIP_URL="https://github.com/${{ github.repository }}/releases/download/covers-latest/covers-bundle.zip"
+            gh release view covers-latest >/dev/null 2>&1 || gh release create covers-latest --title "Latest Cover Pack" --notes "Automated WebP cover pack"
+            gh release upload covers-latest covers-bundle.zip --clobber
+            printf '{\n  "version": "%s",\n  "count": %s,\n  "totalBytes": %s,\n  "zipUrl": "%s"\n}\n' "$VERSION" "$COUNT" "$BYTES" "$ZIP_URL" > public/covers-pack-manifest.json
+            rm -f covers-bundle.zip
+          fi
+
       - name: Commit & push updated CDN assets
         run: |
           git config user.name "kyounime-sync-bot"
@@ -48,6 +64,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "No catalog changes detected."
           else
-            git commit -m "chore(sync): update anime catalog, details & WebP covers [skip ci]"
+            git commit -m "chore(sync): update anime catalog, details & WebP covers"
             git push
           fi
