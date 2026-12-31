@@ -355,7 +355,13 @@ export function parseSokujaHtmlArticles(html = '') {
     const score = content.match(/<div\s+class=["']numscore["'][^>]*>([^<]+)<\/div>/i)?.[1] || '8.0';
     const typeText = content.match(/<div\s+class=["']typez[^"']*["'][^>]*>([^<]+)<\/div>/i)?.[1]?.trim() || 'TV';
     const epBadgeText = content.match(/<(?:span|div)\s+class=["'][^"']*\b(?:epx|ep)\b[^"']*["'][^>]*>([^<]+)<\/(?:span|div)>/i)?.[1] || '';
-    const epCount = Number.parseInt(epBadgeText.match(/(?:episode|eps?|ep)\s*0*(\d+)/i)?.[1] || '0', 10) || 0;
+    const epRangeMatch = epBadgeText.match(/(\d+)\s*[-–]\s*(\d+)/);
+    const epCount = epRangeMatch
+      ? (Number.parseInt(epRangeMatch[2], 10) || 0)
+      : (Number.parseInt(epBadgeText.match(/(?:episode|eps?|ep)\s*[:.]?\s*0*(\d+)/i)?.[1] || '0', 10) || 0);
+    const epLabel = epRangeMatch
+      ? `Eps ${epRangeMatch[1]}-${epRangeMatch[2]}`
+      : (epCount > 0 ? `Episode ${epCount}` : '');
 
     if (slug && title && !/^sinopsis\b/i.test(title) && coverUrl && !seen.has(slug)) {
       seen.add(slug);
@@ -367,8 +373,8 @@ export function parseSokujaHtmlArticles(html = '') {
         rating: formatScore(score),
         type: /movie/i.test(typeText) ? 'Movie' : 'TV',
         studio: '-',
-        status: 'Ongoing',
-        episodeOrViews: epCount > 0 ? `Episode ${epCount}` : '',
+        status: /completed|tamat|selesai/i.test(content) ? 'Completed' : 'Ongoing',
+        episodeOrViews: epLabel,
         totalEpisodes: epCount,
         genres: [],
         synopsis: ''
@@ -400,8 +406,14 @@ export function parseKuronimeHtmlCards(html = '', defaultGenres = []) {
     const coverUrl = extractBestImageUrl(block, SOURCES.kuronimeBaseUrl);
     const rating = block.match(/class=["']rating["'][^>]*>[\s\S]*?<i[^>]*>([^<]+)<\/i>/i)?.[1] || '7.8';
     const typeText = block.match(/<span\s+class=["']type\s*([^"']*)["']/i)?.[1] || 'TV';
-    const epBadgeText = block.match(/<(?:span|div)\s+class=["'][^"']*\bepx\b[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div)>/i)?.[1] || '';
-    const epCount = Number.parseInt(cleanHtmlText(epBadgeText).match(/(?:episode|eps?|ep)\s*0*(\d+)/i)?.[1] || '0', 10) || 0;
+    const epBadgeText = cleanHtmlText(block.match(/<(?:span|div)\s+class=["'][^"']*\bepx\b[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div)>/i)?.[1] || '');
+    const epRangeMatch = epBadgeText.match(/(\d+)\s*[-–]\s*(\d+)/);
+    const epCount = epRangeMatch
+      ? (Number.parseInt(epRangeMatch[2], 10) || 0)
+      : (Number.parseInt(epBadgeText.match(/(?:episode|eps?|ep)\s*[:.]?\s*0*(\d+)/i)?.[1] || '0', 10) || 0);
+    const epLabel = epRangeMatch
+      ? `Eps ${epRangeMatch[1]}-${epRangeMatch[2]}`
+      : (epCount > 0 ? `Episode ${epCount}` : '');
     if (!title || /^sinopsis\b/i.test(title) || !coverUrl || seen.has(slug)) continue;
     seen.add(slug);
     results.push({
@@ -412,8 +424,8 @@ export function parseKuronimeHtmlCards(html = '', defaultGenres = []) {
       rating: formatScore(rating),
       type: /movie/i.test(typeText) ? 'Movie' : 'TV',
       studio: '-',
-      status: 'Ongoing',
-      episodeOrViews: epCount > 0 ? `Episode ${epCount}` : '',
+      status: /completed|tamat|selesai/i.test(block) ? 'Completed' : 'Ongoing',
+      episodeOrViews: epLabel,
       totalEpisodes: epCount,
       genres: defaultGenres,
       synopsis: ''
@@ -1341,7 +1353,17 @@ async function main() {
         anime.genres = Array.from(new Set([...(anime.genres || []), ...detail.genres]));
       }
       if (detail.hasVerifiedEpisodes !== false && Array.isArray(detail.episodes) && detail.episodes.length > 0) {
-        anime.totalEpisodes = Math.max(Number(anime.totalEpisodes) || 0, detail.episodes.length);
+        const isCompleted = /completed|tamat|selesai|finished/i.test(String(detail.status || anime.status || ''));
+        const nextTotal = isCompleted
+          ? detail.episodes.length
+          : Math.max(Number(anime.totalEpisodes) || 0, detail.episodes.length);
+        anime.totalEpisodes = nextTotal;
+        const currentLabel = String(anime.episodeOrViews || '');
+        if (!currentLabel || /episode|eps?|ep/i.test(currentLabel)) {
+          if (!/(\d+)\s*[-–]\s*(\d+)/.test(currentLabel) || detail.episodes.length > (Number.parseInt(currentLabel.match(/(\d+)\s*[-–]\s*(\d+)/)?.[2] || '0', 10) || 0)) {
+            anime.episodeOrViews = nextTotal > 0 ? `Episode ${nextTotal}` : currentLabel;
+          }
+        }
       }
       if (detailUpdatedFromSource) {
         await fs.writeFile(detailFile, JSON.stringify(detail));
@@ -1357,6 +1379,8 @@ async function main() {
   const moviesList = applyCdnCover(parsedHome?.movies || fullCatalog.filter((a) => a.type === 'Movie').slice(0, 24));
   const detailsCount = Object.keys(detailBundle).length;
 
+  const synopsisPack = buildSynopsisPackPayload(fullCatalog, detailBundle, nowIso);
+
   await Promise.all([
     fs.writeFile(
       path.join(API_DIR, 'version.json'),
@@ -1365,6 +1389,7 @@ async function main() {
         updatedAt: nowIso,
         catalogCount: fullCatalog.length,
         detailsCount,
+        synopsisCount: synopsisPack.totalCount,
         ongoingCount: ongoingList.length
       })
     ),
@@ -1404,6 +1429,10 @@ async function main() {
         totalCount: detailsCount,
         details: detailBundle
       })
+    ),
+    fs.writeFile(
+      path.join(API_DIR, 'synopsis_pack.json'),
+      JSON.stringify(synopsisPack)
     )
   ]);
 
@@ -1440,6 +1469,45 @@ export function resolveSupabaseCoverUrl(rawCoverUrl = '', cdnBaseUrl = '', fallb
     }
   }
   return trimmed;
+}
+
+export function buildSynopsisPackPayload(fullCatalog = [], detailBundle = {}, updatedAt = new Date().toISOString()) {
+  const synopses = {};
+  const isCleanSynopsis = (raw) => {
+    const cleaned = String(raw || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length < 20) return '';
+    if (/^(nonton|streaming|download)\s+(anime|sub|subtitle)/i.test(cleaned)) return '';
+    if (/subtitle\s+indonesia\s+gratis|batch\s+sub\s+indo/i.test(cleaned)) return '';
+    return cleaned;
+  };
+
+  for (const anime of Array.isArray(fullCatalog) ? fullCatalog : []) {
+    const rawSlug = String(anime?.slug || '').trim().replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (!rawSlug) continue;
+    const detail = detailBundle?.[anime.slug] || detailBundle?.[rawSlug] || null;
+    const cleanSyn = isCleanSynopsis(detail?.synopsis) || isCleanSynopsis(anime?.synopsis);
+    if (cleanSyn) {
+      synopses[rawSlug] = cleanSyn;
+    }
+  }
+
+  for (const [key, detail] of Object.entries(detailBundle || {})) {
+    const rawSlug = String(key || '').trim().replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (!rawSlug || synopses[rawSlug]) continue;
+    const cleanSyn = isCleanSynopsis(detail?.synopsis);
+    if (cleanSyn) {
+      synopses[rawSlug] = cleanSyn;
+    }
+  }
+
+  return {
+    updatedAt: String(updatedAt || new Date().toISOString()),
+    totalCount: Object.keys(synopses).length,
+    synopses
+  };
 }
 
 export function buildSupabaseAnimeRow(anime, detail = null, meta = {}) {
